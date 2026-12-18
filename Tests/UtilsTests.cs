@@ -100,6 +100,24 @@ public class UtilsTests
         UnityEngine.Object.DestroyImmediate(asset);
     }
 
+    [Test]
+    public void SerializedFields_AreNotReadonly()
+    {
+        // Unity does not serialize readonly fields, so Inspector values would be ignored.
+        AssertNotReadonly(typeof(SignalAsset<int>), "_initialValue");
+        AssertNotReadonly(typeof(ActiveFromBoolSignal), "_invert");
+        AssertNotReadonly(typeof(ActiveFromBoolSignal), "_useChangedEvent");
+        AssertNotReadonly(typeof(TMPTextSignalBinder), "_format");
+        AssertNotReadonly(typeof(TMPTextSignalBinder), "_useChangedEvent");
+    }
+
+    private static void AssertNotReadonly(Type type, string fieldName)
+    {
+        var field = type.GetField(fieldName, BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.IsNotNull(field, $"Field '{fieldName}' not found on {type.Name}.");
+        Assert.IsFalse(field.IsInitOnly, $"{type.Name}.{fieldName} is readonly, so Unity will not serialize it.");
+    }
+
     private static void SetPrivateField(object target, string fieldName, object value)
     {
         var field = target.GetType().GetField(fieldName, BindingFlags.Instance | BindingFlags.NonPublic);
