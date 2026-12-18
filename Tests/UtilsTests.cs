@@ -223,6 +223,239 @@ public class UtilsTests
         Assert.Throws<ObjectDisposedException>(() => _ = signal.Value);
     }
 
+    [Test]
+    public void SignalAsset_UsesSerializedInitialValue()
+    {
+        var asset = ScriptableObject.CreateInstance<IntSignalAsset>();
+        SetPrivateField(asset, "_initialValue", 42);
+
+        InvokePrivateMethod(asset, "OnEnable");
+
+        Assert.AreEqual(42, asset.Value);
+
+        UnityEngine.Object.DestroyImmediate(asset);
+    }
+
+    [Test]
+    public void SignalAsset_ValueAsString_FormatsValue()
+    {
+        var intAsset = ScriptableObject.CreateInstance<IntSignalAsset>();
+        var stringAsset = ScriptableObject.CreateInstance<StringSignalAsset>();
+
+        intAsset.Value = 5;
+        Assert.AreEqual("5", intAsset.ValueAsString);
+
+        stringAsset.Value = null;
+        Assert.AreEqual(string.Empty, stringAsset.ValueAsString);
+
+        stringAsset.Value = "hello";
+        Assert.AreEqual("hello", stringAsset.ValueAsString);
+
+        UnityEngine.Object.DestroyImmediate(intAsset);
+        UnityEngine.Object.DestroyImmediate(stringAsset);
+    }
+
+    [Test]
+    public void SignalAsset_SignalPropertySharesStateWithValue()
+    {
+        var asset = ScriptableObject.CreateInstance<FloatSignalAsset>();
+        var doubled = new Signal<float>(() => asset.Signal.Value * 2f);
+
+        asset.Value = 1.5f;
+        Assert.AreEqual(1.5f, asset.Signal.Value);
+        Assert.AreEqual(3f, doubled.Value);
+
+        asset.Signal.Value = 2f;
+        Assert.AreEqual(2f, asset.Value);
+        Assert.AreEqual(4f, doubled.Value);
+
+        UnityEngine.Object.DestroyImmediate(asset);
+    }
+
+    [Test]
+    public void SignalAsset_EventUnsubscribe_StopsNotifications()
+    {
+        var asset = ScriptableObject.CreateInstance<IntSignalAsset>();
+        int updatedCount = 0;
+        int changedCount = 0;
+        void OnUpdated() => updatedCount++;
+        void OnChanged() => changedCount++;
+
+        asset.OnUpdated += OnUpdated;
+        asset.OnChanged += OnChanged;
+        asset.Value = 1;
+
+        asset.OnUpdated -= OnUpdated;
+        asset.OnChanged -= OnChanged;
+        asset.Value = 2;
+
+        Assert.AreEqual(1, updatedCount);
+        Assert.AreEqual(1, changedCount);
+
+        UnityEngine.Object.DestroyImmediate(asset);
+    }
+
+    [Test]
+    public void TMPTextSignalBinder_UpdatedEventMode_RefreshesOnUnchangedValue()
+    {
+        var asset = ScriptableObject.CreateInstance<IntSignalAsset>();
+        asset.Value = 3;
+
+        var gameObject = new GameObject("TMPTextSignalBinder_Updated_Test");
+        var text = gameObject.AddComponent<TextMeshProUGUI>();
+        var binder = gameObject.AddComponent<TMPTextSignalBinder>();
+
+        SetPrivateField(binder, "_useChangedEvent", false);
+        InvokePrivateMethod(binder, "Awake");
+        binder.SetSource(asset);
+        InvokePrivateMethod(binder, "OnEnable");
+        Assert.AreEqual("3", text.text);
+
+        text.text = "overwritten";
+        asset.Value = 3;
+        Assert.AreEqual("3", text.text);
+
+        UnityEngine.Object.DestroyImmediate(gameObject);
+        UnityEngine.Object.DestroyImmediate(asset);
+    }
+
+    [Test]
+    public void TMPTextSignalBinder_ChangedEventMode_IgnoresUnchangedValue()
+    {
+        var asset = ScriptableObject.CreateInstance<IntSignalAsset>();
+        asset.Value = 3;
+
+        var gameObject = new GameObject("TMPTextSignalBinder_Changed_Test");
+        var text = gameObject.AddComponent<TextMeshProUGUI>();
+        var binder = gameObject.AddComponent<TMPTextSignalBinder>();
+
+        InvokePrivateMethod(binder, "Awake");
+        binder.SetSource(asset);
+        InvokePrivateMethod(binder, "OnEnable");
+
+        text.text = "overwritten";
+        asset.Value = 3;
+        Assert.AreEqual("overwritten", text.text);
+
+        asset.Value = 4;
+        Assert.AreEqual("4", text.text);
+
+        UnityEngine.Object.DestroyImmediate(gameObject);
+        UnityEngine.Object.DestroyImmediate(asset);
+    }
+
+    [Test]
+    public void TMPTextSignalBinder_SetSource_SwapsAndClearsSource()
+    {
+        var first = ScriptableObject.CreateInstance<IntSignalAsset>();
+        var second = ScriptableObject.CreateInstance<StringSignalAsset>();
+        first.Value = 1;
+        second.Value = "two";
+
+        var gameObject = new GameObject("TMPTextSignalBinder_Swap_Test");
+        var text = gameObject.AddComponent<TextMeshProUGUI>();
+        var binder = gameObject.AddComponent<TMPTextSignalBinder>();
+
+        InvokePrivateMethod(binder, "Awake");
+        InvokePrivateMethod(binder, "OnEnable");
+        binder.SetSource(first);
+        Assert.AreEqual("1", text.text);
+
+        binder.SetSource(second);
+        Assert.AreEqual("two", text.text);
+
+        first.Value = 10;
+        Assert.AreEqual("two", text.text);
+
+        Assert.DoesNotThrow(() => binder.SetSource(null));
+        second.Value = "three";
+        Assert.AreEqual("two", text.text);
+
+        UnityEngine.Object.DestroyImmediate(gameObject);
+        UnityEngine.Object.DestroyImmediate(first);
+        UnityEngine.Object.DestroyImmediate(second);
+    }
+
+    [Test]
+    public void ActiveFromBoolSignal_UpdatedEventMode_ReappliesOnUnchangedValue()
+    {
+        var asset = ScriptableObject.CreateInstance<BoolSignalAsset>();
+        asset.Value = true;
+
+        var host = new GameObject("ActiveFromBoolSignal_Updated_Host");
+        var target = new GameObject("ActiveFromBoolSignal_Updated_Target");
+        var binder = host.AddComponent<ActiveFromBoolSignal>();
+
+        SetPrivateField(binder, "_target", target);
+        SetPrivateField(binder, "_useChangedEvent", false);
+        binder.SetSource(asset);
+        InvokePrivateMethod(binder, "Awake");
+
+        target.SetActive(false);
+        asset.Value = true;
+        Assert.IsTrue(target.activeSelf);
+
+        UnityEngine.Object.DestroyImmediate(host);
+        UnityEngine.Object.DestroyImmediate(target);
+        UnityEngine.Object.DestroyImmediate(asset);
+    }
+
+    [Test]
+    public void ActiveFromBoolSignal_SetSourceAfterAwake_SwapsSource()
+    {
+        var first = ScriptableObject.CreateInstance<BoolSignalAsset>();
+        var second = ScriptableObject.CreateInstance<BoolSignalAsset>();
+        first.Value = true;
+        second.Value = false;
+
+        var host = new GameObject("ActiveFromBoolSignal_Swap_Host");
+        var target = new GameObject("ActiveFromBoolSignal_Swap_Target");
+        var binder = host.AddComponent<ActiveFromBoolSignal>();
+
+        SetPrivateField(binder, "_target", target);
+        InvokePrivateMethod(binder, "Awake");
+        binder.SetSource(first);
+        Assert.IsTrue(target.activeSelf);
+
+        binder.SetSource(second);
+        Assert.IsFalse(target.activeSelf);
+
+        first.Value = false;
+        first.Value = true;
+        Assert.IsFalse(target.activeSelf);
+
+        second.Value = true;
+        Assert.IsTrue(target.activeSelf);
+
+        UnityEngine.Object.DestroyImmediate(host);
+        UnityEngine.Object.DestroyImmediate(target);
+        UnityEngine.Object.DestroyImmediate(first);
+        UnityEngine.Object.DestroyImmediate(second);
+    }
+
+    [Test]
+    public void ActiveFromBoolSignal_OnDestroy_StopsListening()
+    {
+        var asset = ScriptableObject.CreateInstance<BoolSignalAsset>();
+        asset.Value = true;
+
+        var host = new GameObject("ActiveFromBoolSignal_Destroy_Host");
+        var target = new GameObject("ActiveFromBoolSignal_Destroy_Target");
+        var binder = host.AddComponent<ActiveFromBoolSignal>();
+
+        SetPrivateField(binder, "_target", target);
+        binder.SetSource(asset);
+        InvokePrivateMethod(binder, "Awake");
+        InvokePrivateMethod(binder, "OnDestroy");
+
+        asset.Value = false;
+        Assert.IsTrue(target.activeSelf);
+
+        UnityEngine.Object.DestroyImmediate(host);
+        UnityEngine.Object.DestroyImmediate(target);
+        UnityEngine.Object.DestroyImmediate(asset);
+    }
+
     private static void AssertNotReadonly(Type type, string fieldName)
     {
         var field = type.GetField(fieldName, BindingFlags.Instance | BindingFlags.NonPublic);
@@ -232,7 +465,12 @@ public class UtilsTests
 
     private static void SetPrivateField(object target, string fieldName, object value)
     {
-        var field = target.GetType().GetField(fieldName, BindingFlags.Instance | BindingFlags.NonPublic);
+        FieldInfo field = null;
+        for (var type = target.GetType(); type != null && field == null; type = type.BaseType)
+        {
+            field = type.GetField(fieldName, BindingFlags.Instance | BindingFlags.NonPublic);
+        }
+
         if (field == null)
         {
             throw new InvalidOperationException($"Field '{fieldName}' not found on {target.GetType().Name}.");

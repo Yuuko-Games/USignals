@@ -393,4 +393,217 @@ public class SignalTests
         Assert.Throws<InvalidOperationException>(() => source.Value = 1);
         GC.KeepAlive(computed);
     }
+
+    [Test]
+    public void Signal_ToString_ReturnsValueAsString()
+    {
+        var signal = new Signal<int>(5);
+        var computed = new Signal<string>(() => $"#{signal.Value}");
+
+        Assert.AreEqual("5", signal.ToString());
+        Assert.AreEqual("#5", computed.ToString());
+    }
+
+    [Test]
+    public void Signal_OnUpdated_FiresOnEverySetEvenIfUnchanged()
+    {
+        var signal = new Signal<int>(1);
+        int updatedCount = 0;
+        int changedCount = 0;
+
+        signal.OnUpdated += () => updatedCount++;
+        signal.OnChanged += () => changedCount++;
+
+        signal.Value = 1;
+        signal.Value = 1;
+        signal.Value = 2;
+
+        Assert.AreEqual(3, updatedCount);
+        Assert.AreEqual(1, changedCount);
+    }
+
+    [Test]
+    public void Signal_OnChanged_HandlesNullReferenceValues()
+    {
+        var signal = new Signal<string>((string)null);
+        int changedCount = 0;
+        signal.OnChanged += () => changedCount++;
+
+        signal.Value = null;
+        Assert.AreEqual(0, changedCount);
+
+        signal.Value = "a";
+        Assert.AreEqual(1, changedCount);
+
+        signal.Value = null;
+        Assert.AreEqual(2, changedCount);
+        Assert.IsNull(signal.Value);
+    }
+
+    [Test]
+    public void Signal_EventUnsubscribe_StopsNotifications()
+    {
+        var signal = new Signal<int>(0);
+        int updatedCount = 0;
+        void Handler() => updatedCount++;
+
+        signal.OnUpdated += Handler;
+        signal.Value = 1;
+        signal.OnUpdated -= Handler;
+        signal.Value = 2;
+
+        Assert.AreEqual(1, updatedCount);
+    }
+
+    [Test]
+    public void ComputedSignal_Constructor_ThrowsOnNullCompute()
+    {
+        Assert.Throws<ArgumentNullException>(() => new Signal<int>((Func<int>)null));
+    }
+
+    [Test]
+    public void ComputedSignal_SupportsDependenciesOfDifferentTypes()
+    {
+        var isVisible = new Signal<bool>(true);
+        var name = new Signal<string>("Player");
+        var level = new Signal<int>(3);
+        var label = new Signal<string>(() => isVisible.Value ? $"{name.Value} Lv{level.Value}" : string.Empty);
+
+        Assert.AreEqual("Player Lv3", label.Value);
+
+        level.Value = 4;
+        Assert.AreEqual("Player Lv4", label.Value);
+
+        isVisible.Value = false;
+        Assert.AreEqual(string.Empty, label.Value);
+    }
+
+    [Test]
+    public void ComputedSignal_DiamondDependencyResolvesToFinalValue()
+    {
+        var a = new Signal<int>(1);
+        var b = new Signal<int>(() => a.Value + 1);
+        var c = new Signal<int>(() => a.Value * 2);
+        var d = new Signal<int>(() => b.Value + c.Value);
+
+        Assert.AreEqual(4, d.Value);
+
+        a.Value = 5;
+        Assert.AreEqual(16, d.Value);
+    }
+
+    [Test]
+    public void ComputedSignal_RecomputesWhenDependencyIsRefreshed()
+    {
+        int multiplier = 2;
+        var source = new Signal<int>(3);
+        var computed = new Signal<int>(() => source.Value * multiplier);
+
+        Assert.AreEqual(6, computed.Value);
+
+        multiplier = 3;
+        source.Refresh();
+        Assert.AreEqual(9, computed.Value);
+    }
+
+    [Test]
+    public void ComputedSignal_Refresh_RecomputesChildren()
+    {
+        int offset = 0;
+        var source = new Signal<int>(1);
+        var computed = new Signal<int>(() => source.Value * 10);
+        var child = new Signal<int>(() => computed.Value + offset);
+
+        offset = 5;
+        computed.Refresh();
+
+        Assert.AreEqual(15, child.Value);
+    }
+
+    [Test]
+    public void ComputedSignal_UpdateCompute_ThrowsOnNull()
+    {
+        var source = new Signal<int>(1);
+        var computed = new Signal<int>(() => source.Value);
+
+        Assert.Throws<ArgumentNullException>(() => computed.UpdateCompute(null));
+    }
+
+    [Test]
+    public void ComputedSignal_UpdateCompute_SwitchesDependencies()
+    {
+        var oldSource = new Signal<int>(1);
+        var newSource = new Signal<int>(10);
+        var computed = new Signal<int>(() => oldSource.Value);
+        int updatedCount = 0;
+        computed.OnUpdated += () => updatedCount++;
+
+        computed.UpdateCompute(() => newSource.Value);
+        Assert.AreEqual(10, computed.Value);
+        updatedCount = 0;
+
+        oldSource.Value = 2;
+        Assert.AreEqual(0, updatedCount);
+
+        newSource.Value = 11;
+        Assert.AreEqual(1, updatedCount);
+        Assert.AreEqual(11, computed.Value);
+    }
+
+    [Test]
+    public void ComputedSignal_UpdateCompute_WithoutDependencies_KeepsPreviousCompute()
+    {
+        var source = new Signal<int>(1);
+        var computed = new Signal<int>(() => source.Value + 1);
+
+        Assert.Throws<InvalidOperationException>(() => computed.UpdateCompute(() => 42));
+        Assert.AreEqual(2, computed.Value);
+
+        source.Value = 5;
+        Assert.AreEqual(6, computed.Value);
+    }
+
+    [Test]
+    public void ComputedSignal_Dispose_StopsRecomputing()
+    {
+        var source = new Signal<int>(1);
+        int computeCount = 0;
+        var computed = new Signal<int>(() =>
+        {
+            computeCount++;
+            return source.Value;
+        });
+
+        computed.Dispose();
+        source.Value = 2;
+
+        Assert.AreEqual(1, computeCount);
+    }
+
+    [Test]
+    public void ComputedSignal_CreatedInsideAnotherCompute_TracksItsOwnDependencies()
+    {
+        var outerSource = new Signal<int>(1);
+        var innerSource = new Signal<int>(10);
+        Signal<int> inner = null;
+        int outerComputeCount = 0;
+
+        var outer = new Signal<int>(() =>
+        {
+            outerComputeCount++;
+            inner ??= new Signal<int>(() => innerSource.Value * 2);
+            return outerSource.Value;
+        });
+
+        Assert.AreEqual(1, outerComputeCount);
+        Assert.AreEqual(20, inner.Value);
+
+        innerSource.Value = 11;
+        Assert.AreEqual(22, inner.Value);
+        Assert.AreEqual(1, outerComputeCount);
+
+        outerSource.Value = 2;
+        Assert.AreEqual(2, outer.Value);
+        Assert.AreEqual(2, outerComputeCount);
+    }
 }
