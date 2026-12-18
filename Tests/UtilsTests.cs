@@ -66,7 +66,7 @@ public class UtilsTests
         SetPrivateField(binder, "_invert", false);
         SetPrivateField(binder, "_useChangedEvent", true);
         binder.SetSource(asset);
-        InvokePrivateMethod(binder, "OnEnable");
+        InvokePrivateMethod(binder, "Awake");
 
         Assert.IsFalse(gameObject.activeSelf);
 
@@ -89,7 +89,7 @@ public class UtilsTests
         SetPrivateField(binder, "_invert", true);
         SetPrivateField(binder, "_useChangedEvent", true);
         binder.SetSource(asset);
-        InvokePrivateMethod(binder, "OnEnable");
+        InvokePrivateMethod(binder, "Awake");
 
         Assert.IsFalse(gameObject.activeSelf);
 
@@ -107,8 +107,59 @@ public class UtilsTests
         AssertNotReadonly(typeof(SignalAsset<int>), "_initialValue");
         AssertNotReadonly(typeof(ActiveFromBoolSignal), "_invert");
         AssertNotReadonly(typeof(ActiveFromBoolSignal), "_useChangedEvent");
+        AssertNotReadonly(typeof(ActiveFromBoolSignal), "_target");
         AssertNotReadonly(typeof(TMPTextSignalBinder), "_format");
         AssertNotReadonly(typeof(TMPTextSignalBinder), "_useChangedEvent");
+    }
+
+    [Test]
+    public void ActiveFromBoolSignal_TogglesTargetGameObject()
+    {
+        var asset = ScriptableObject.CreateInstance<BoolSignalAsset>();
+        asset.Value = false;
+
+        var host = new GameObject("ActiveFromBoolSignal_Host");
+        var target = new GameObject("ActiveFromBoolSignal_Target");
+        var binder = host.AddComponent<ActiveFromBoolSignal>();
+
+        SetPrivateField(binder, "_target", target);
+        binder.SetSource(asset);
+        InvokePrivateMethod(binder, "Awake");
+
+        Assert.IsTrue(host.activeSelf);
+        Assert.IsFalse(target.activeSelf);
+
+        asset.Value = true;
+        Assert.IsTrue(target.activeSelf);
+
+        UnityEngine.Object.DestroyImmediate(host);
+        UnityEngine.Object.DestroyImmediate(target);
+        UnityEngine.Object.DestroyImmediate(asset);
+    }
+
+    [Test]
+    public void ActiveFromBoolSignal_KeepsListeningWhileItsGameObjectIsInactive()
+    {
+        var asset = ScriptableObject.CreateInstance<BoolSignalAsset>();
+        asset.Value = true;
+
+        var gameObject = new GameObject("ActiveFromBoolSignal_SelfToggle_Test");
+        var binder = gameObject.AddComponent<ActiveFromBoolSignal>();
+
+        binder.SetSource(asset);
+        InvokePrivateMethod(binder, "Awake");
+
+        // The component has no OnDisable unbinding, so deactivating its own GameObject keeps the subscription.
+        Assert.IsNull(typeof(ActiveFromBoolSignal).GetMethod("OnDisable", BindingFlags.Instance | BindingFlags.NonPublic));
+
+        asset.Value = false;
+        Assert.IsFalse(gameObject.activeSelf);
+
+        asset.Value = true;
+        Assert.IsTrue(gameObject.activeSelf);
+
+        UnityEngine.Object.DestroyImmediate(gameObject);
+        UnityEngine.Object.DestroyImmediate(asset);
     }
 
     private static void AssertNotReadonly(Type type, string fieldName)
