@@ -6,8 +6,6 @@ namespace USignals
     internal interface IComputedSignal
     {
         void RegisterDependency(ISignal dependency);
-        void ClearDependencies();
-        void EnsureHasDependencies();
     }
 
     internal interface IDependencyGraphNode
@@ -26,6 +24,17 @@ namespace USignals
             _stack.Push(signal);
         }
 
+        /// <summary>
+        /// Stops tracking until the matching End(), so signals read by event handlers
+        /// are not registered as dependencies of a computed signal that is being evaluated.
+        /// </summary>
+        public static void BeginUntracked()
+        {
+            _stack ??= new Stack<IComputedSignal>();
+
+            _stack.Push(null);
+        }
+
         public static void End()
         {
             _stack.Pop();
@@ -38,7 +47,7 @@ namespace USignals
                 return;
             }
 
-            _stack.Peek().RegisterDependency(dependency);
+            _stack.Peek()?.RegisterDependency(dependency);
         }
     }
 
@@ -50,10 +59,12 @@ namespace USignals
     public class Signal<T> : IDisposable, ISignal, IComputedSignal, IDependencyGraphNode
     {
         private const string CircularDependencyMessage = "Circular dependency detected";
+        private const int MaxEvaluationPasses = 100;
 
         private T _value;
         private bool _isEvaluating = false;
         private bool _isDisposed = false;
+        private bool _recomputeRequested = false;
         private Func<T> _computeFunc;
         private readonly HashSet<ISignal> _dependencies = new();
         private HashSet<ISignal> _pendingDependencies;
@@ -94,8 +105,7 @@ namespace USignals
 
                     _value = value;
 
-                    OnUpdated?.Invoke();
-                    if (isDifferent) OnChanged?.Invoke();
+                    NotifyListeners(isDifferent);
                 }
             }
         }
@@ -112,15 +122,14 @@ namespace USignals
         /// <summary>
         /// Constructor for computed signals.
         /// </summary>
-        /// <param name="computeFunc">The function that computes the value of the signal.</param>
-        /// <param name="dependencies">
-        ///     The signals that this signal depends on.<br /><br />
-        ///     It NEEDS to exist ATLEAST ONE DEPENDENCY on the computed signals.<br />
-        ///     When any of the dependencies change, the signal will be recomputed.<br /><br />
-        ///     The dependencies can be other types of signals,<br />
-        ///     for example this can be `Signal{int}` and a dependency be a `Signal{bool}`.
+        /// <param name="computeFunc">
+        ///     The function that computes the value of the signal.<br /><br />
+        ///     Every signal whose Value it reads becomes a dependency, and the signal is recomputed when any of them updates.
+        ///     It must read AT LEAST ONE signal on this first run.<br />
+        ///     If a later run reads none, the previous dependencies are kept.
         /// </param>
-        /// <exception cref="ArgumentNullException">If dependencies are null or empty</exception>
+        /// <exception cref="ArgumentNullException">If computeFunc is null</exception>
+        /// <exception cref="InvalidOperationException">If computeFunc reads no signal, or creates a circular dependency</exception>
         public Signal(Func<T> computeFunc)
         {
             if (computeFunc == null)
@@ -128,9 +137,7 @@ namespace USignals
                 throw new ArgumentNullException(nameof(computeFunc));
             }
 
-            var evaluation = Evaluate(computeFunc, trackingDependencies: true);
-            _computeFunc = computeFunc;
-            ApplyEvaluation(evaluation.finalValue, evaluation.dependencies);
+            Run(computeFunc, requireDependencies: true);
         }
 
         /// <returns>The value as a string</returns>
@@ -141,32 +148,20 @@ namespace USignals
         /// </summary>
         private void Recompute()
         {
-            if (_isDisposed)
+            if (_isDisposed || _computeFunc == null)
             {
                 return;
             }
 
-            Recompute(_computeFunc);
-        }
-
-        /// <summary>
-        /// Recomputes the value based on dependencies
-        /// </summary>
-        /// <param name="computeFunc">The function that computes the value of the signal.</param>
-        private void Recompute(Func<T> computeFunc)
-        {
-            if (_isDisposed)
+            if (_isEvaluating)
             {
+                // A dependency updated while this signal was evaluating (for example, the compute function wrote
+                // to another signal). Rerun once the current evaluation is applied instead of nesting it.
+                _recomputeRequested = true;
                 return;
             }
 
-            if (computeFunc == null)
-            {
-                throw new ArgumentNullException(nameof(computeFunc));
-            }
-
-            var evaluation = Evaluate(computeFunc, trackingDependencies: _computeFunc != null);
-            ApplyEvaluation(evaluation.finalValue, evaluation.dependencies);
+            Run(_computeFunc, requireDependencies: false);
         }
 
         /// <summary>
@@ -175,7 +170,7 @@ namespace USignals
         public void Refresh()
         {
             ThrowIfDisposed();
-            OnUpdated?.Invoke();
+            NotifyListeners(isDifferent: false);
         }
 
         /// <summary>
@@ -196,9 +191,12 @@ namespace USignals
                 throw new ArgumentNullException(nameof(computeFunc));
             }
 
-            var evaluation = Evaluate(computeFunc, trackingDependencies: true);
-            _computeFunc = computeFunc;
-            ApplyEvaluation(evaluation.finalValue, evaluation.dependencies);
+            if (_isEvaluating)
+            {
+                throw new InvalidOperationException("Cannot update the compute function while the signal is evaluating");
+            }
+
+            Run(computeFunc, requireDependencies: true);
         }
 
         /// <summary>
@@ -216,6 +214,7 @@ namespace USignals
             OnChanged = null;
             _pendingDependencies = null;
             _computeFunc = null;
+            _recomputeRequested = false;
             _value = default;
             _isDisposed = true;
         }
@@ -238,25 +237,7 @@ namespace USignals
                 throw new InvalidOperationException(CircularDependencyMessage);
             }
 
-            (_pendingDependencies ?? _dependencies).Add(dependency);
-        }
-
-        void IComputedSignal.ClearDependencies()
-        {
-            foreach (var dependency in _dependencies)
-            {
-                dependency.OnUpdated -= Recompute;
-            }
-
-            _dependencies.Clear();
-        }
-
-        void IComputedSignal.EnsureHasDependencies()
-        {
-            if ((_pendingDependencies ?? _dependencies).Count == 0)
-            {
-                throw new InvalidOperationException("Computed signal must depend on at least one signal");
-            }
+            _pendingDependencies?.Add(dependency);
         }
 
         bool IDependencyGraphNode.DependsOn(ISignal target, HashSet<ISignal> visited)
@@ -304,37 +285,66 @@ namespace USignals
             _dependencies.RemoveWhere(dependency => !nextDependencies.Contains(dependency));
         }
 
-        private (T finalValue, HashSet<ISignal> dependencies) Evaluate(Func<T> computeFunc, bool trackingDependencies)
+        /// <summary>
+        /// Evaluates computeFunc, installs it as the compute function and applies the result.
+        /// Recomputes requested by dependencies that updated during the evaluation run afterwards.
+        /// </summary>
+        private void Run(Func<T> computeFunc, bool requireDependencies)
         {
-            bool startedDependencyTracking = false;
-            _pendingDependencies = trackingDependencies ? new HashSet<ISignal>() : null;
+            var evaluation = Evaluate(computeFunc, requireDependencies);
+
+            if (_isDisposed)
+            {
+                return;
+            }
+
+            _computeFunc = computeFunc;
+            ApplyEvaluation(evaluation.finalValue, evaluation.dependencies);
+
+            int passes = 1;
+            while (_recomputeRequested && !_isDisposed)
+            {
+                _recomputeRequested = false;
+
+                if (++passes > MaxEvaluationPasses)
+                {
+                    throw new InvalidOperationException(
+                        $"Computed signal was invalidated during its own evaluation more than {MaxEvaluationPasses} times in a row");
+                }
+
+                evaluation = Evaluate(_computeFunc, requireDependencies: false);
+
+                if (_isDisposed)
+                {
+                    return;
+                }
+
+                ApplyEvaluation(evaluation.finalValue, evaluation.dependencies);
+            }
+        }
+
+        private (T finalValue, HashSet<ISignal> dependencies) Evaluate(Func<T> computeFunc, bool requireDependencies)
+        {
+            var pendingDependencies = new HashSet<ISignal>();
+            _pendingDependencies = pendingDependencies;
+            _recomputeRequested = false;
+            _isEvaluating = true;
+            SignalDependencyTracker.Begin(this);
 
             try
             {
-                _isEvaluating = true;
-
-                if (trackingDependencies)
-                {
-                    SignalDependencyTracker.Begin(this);
-                    startedDependencyTracking = true;
-                }
-
                 var finalValue = computeFunc();
 
-                if (trackingDependencies)
+                if (requireDependencies && pendingDependencies.Count == 0)
                 {
-                    EnsureHasDependencies();
+                    throw new InvalidOperationException("Computed signal must depend on at least one signal");
                 }
 
-                return (finalValue, _pendingDependencies);
+                return (finalValue, pendingDependencies);
             }
             finally
             {
-                if (startedDependencyTracking)
-                {
-                    SignalDependencyTracker.End();
-                }
-
+                SignalDependencyTracker.End();
                 _pendingDependencies = null;
                 _isEvaluating = false;
             }
@@ -342,7 +352,8 @@ namespace USignals
 
         private void ApplyEvaluation(T finalValue, HashSet<ISignal> dependencies)
         {
-            if (dependencies != null)
+            // An evaluation that read no signal keeps the previous dependencies, so the signal can still recompute later.
+            if (dependencies.Count > 0)
             {
                 ReplaceDependencies(dependencies);
             }
@@ -350,18 +361,36 @@ namespace USignals
             bool isDifferent = !EqualityComparer<T>.Default.Equals(_value, finalValue);
             _value = finalValue;
 
-            OnUpdated?.Invoke();
-            if (isDifferent) OnChanged?.Invoke();
+            NotifyListeners(isDifferent);
+        }
+
+        /// <summary>
+        /// Invokes OnUpdated and, if the value changed, OnChanged. Signals read by the handlers are not tracked as
+        /// dependencies of any computed signal that is currently evaluating.
+        /// </summary>
+        private void NotifyListeners(bool isDifferent)
+        {
+            SignalDependencyTracker.BeginUntracked();
+
+            try
+            {
+                OnUpdated?.Invoke();
+                if (isDifferent) OnChanged?.Invoke();
+            }
+            finally
+            {
+                SignalDependencyTracker.End();
+            }
         }
 
         private void ClearDependencies()
         {
-            ((IComputedSignal)this).ClearDependencies();
-        }
+            foreach (var dependency in _dependencies)
+            {
+                dependency.OnUpdated -= Recompute;
+            }
 
-        private void EnsureHasDependencies()
-        {
-            ((IComputedSignal)this).EnsureHasDependencies();
+            _dependencies.Clear();
         }
 
         private void ThrowIfDisposed()

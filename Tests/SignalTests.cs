@@ -310,4 +310,87 @@ public class SignalTests
         b.Value = 10;
         Assert.AreEqual(407, root.Value);
     }
+
+    [Test]
+    public void ComputedSignal_KeepsDependenciesWhenRecomputeReadsNoSignal()
+    {
+        bool isEnabled = true;
+        var source = new Signal<int>(1);
+        var computed = new Signal<int>(() => isEnabled ? source.Value : -1);
+
+        isEnabled = false;
+        Assert.DoesNotThrow(() => source.Value = 2);
+        Assert.AreEqual(-1, computed.Value);
+
+        isEnabled = true;
+        source.Value = 3;
+        Assert.AreEqual(3, computed.Value);
+    }
+
+    [Test]
+    public void ComputedSignal_DoesNotTrackSignalsReadByEventHandlers()
+    {
+        var input = new Signal<int>(1);
+        var sideEffect = new Signal<int>(0);
+        var health = new Signal<int>(100);
+        int computeCount = 0;
+
+        sideEffect.OnChanged += () => _ = health.Value;
+
+        var computed = new Signal<int>(() =>
+        {
+            computeCount++;
+            var value = input.Value;
+            sideEffect.Value = value;
+            return value;
+        });
+
+        input.Value = 2;
+        int countAfterInputChange = computeCount;
+
+        health.Value = 50;
+        Assert.AreEqual(countAfterInputChange, computeCount);
+        Assert.AreEqual(2, computed.Value);
+    }
+
+    [Test]
+    public void ComputedSignal_RecomputeRequestedDuringEvaluationUsesLatestValue()
+    {
+        var source = new Signal<int>(0);
+        var echo = new Signal<int>(0);
+        var computed = new Signal<int>(() =>
+        {
+            var value = source.Value;
+            echo.Value = value;
+            return value;
+        });
+
+        echo.OnChanged += () =>
+        {
+            if (echo.Value == 1) source.Value = 5;
+        };
+
+        source.Value = 1;
+
+        Assert.AreEqual(5, computed.Value);
+        Assert.AreEqual(5, echo.Value);
+    }
+
+    [Test]
+    public void ComputedSignal_ThrowsWhenItKeepsInvalidatingItself()
+    {
+        var source = new Signal<int>(0);
+        var echo = new Signal<int>(0);
+        var computed = new Signal<int>(() =>
+        {
+            var value = source.Value;
+            echo.Value = value;
+            return value;
+        });
+
+        echo.OnUpdated += () => source.Value = source.Value + 1;
+
+        Assert.Throws<InvalidOperationException>(() => source.Value = 1);
+        GC.KeepAlive(computed);
+    }
 }
