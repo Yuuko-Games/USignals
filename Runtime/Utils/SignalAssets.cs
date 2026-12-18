@@ -97,10 +97,18 @@ namespace USignals
 
         protected virtual void OnEnable()
         {
-            EnsureSignal();
+            if (_signal == null)
+            {
+                EnsureSignal();
+                return;
+            }
+
+            // Keep the same Signal instance for the asset's lifetime, so computed signals and listeners
+            // that depend on it keep working; only reset its value.
+            _signal.Value = _initialValue;
         }
 
-        protected virtual void OnDisable()
+        protected virtual void OnDestroy()
         {
             if (_signal != null)
             {

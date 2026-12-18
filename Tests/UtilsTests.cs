@@ -186,6 +186,43 @@ public class UtilsTests
         UnityEngine.Object.DestroyImmediate(asset);
     }
 
+    [Test]
+    public void SignalAsset_KeepsSignalInstanceWhenReEnabled()
+    {
+        var asset = ScriptableObject.CreateInstance<IntSignalAsset>();
+        var other = new Signal<int>(0);
+        asset.Value = 5;
+
+        var signalBefore = asset.Signal;
+        var computed = new Signal<int>(() => asset.Value + other.Value);
+        Assert.AreEqual(5, computed.Value);
+
+        InvokePrivateMethod(asset, "OnEnable");
+
+        Assert.AreSame(signalBefore, asset.Signal);
+        Assert.AreEqual(0, asset.Value);
+        Assert.AreEqual(0, computed.Value);
+
+        Assert.DoesNotThrow(() => other.Value = 1);
+        Assert.AreEqual(1, computed.Value);
+
+        asset.Value = 3;
+        Assert.AreEqual(4, computed.Value);
+
+        UnityEngine.Object.DestroyImmediate(asset);
+    }
+
+    [Test]
+    public void SignalAsset_DisposesSignalWhenDestroyed()
+    {
+        var asset = ScriptableObject.CreateInstance<IntSignalAsset>();
+        var signal = asset.Signal;
+
+        UnityEngine.Object.DestroyImmediate(asset);
+
+        Assert.Throws<ObjectDisposedException>(() => _ = signal.Value);
+    }
+
     private static void AssertNotReadonly(Type type, string fieldName)
     {
         var field = type.GetField(fieldName, BindingFlags.Instance | BindingFlags.NonPublic);
