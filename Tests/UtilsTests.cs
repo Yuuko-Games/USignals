@@ -162,6 +162,30 @@ public class UtilsTests
         UnityEngine.Object.DestroyImmediate(asset);
     }
 
+    [Test]
+    public void TMPTextSignalBinder_SetSourceWhileDisabled_BindsOnlyOnce()
+    {
+        var asset = ScriptableObject.CreateInstance<IntSignalAsset>();
+        asset.Value = 7;
+
+        var gameObject = new GameObject("TMPTextSignalBinder_Disabled_Test");
+        var text = gameObject.AddComponent<TextMeshProUGUI>();
+        var binder = gameObject.AddComponent<TMPTextSignalBinder>();
+
+        SetPrivateField(binder, "_format", "Value: {0}");
+        InvokePrivateMethod(binder, "Awake");
+        binder.SetSource(asset);
+        InvokePrivateMethod(binder, "OnEnable");
+        Assert.AreEqual("Value: 7", text.text);
+
+        InvokePrivateMethod(binder, "OnDisable");
+        asset.Value = 9;
+        Assert.AreEqual("Value: 7", text.text);
+
+        UnityEngine.Object.DestroyImmediate(gameObject);
+        UnityEngine.Object.DestroyImmediate(asset);
+    }
+
     private static void AssertNotReadonly(Type type, string fieldName)
     {
         var field = type.GetField(fieldName, BindingFlags.Instance | BindingFlags.NonPublic);

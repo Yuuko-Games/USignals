@@ -17,6 +17,8 @@ namespace USignals
         [SerializeField] private bool _useChangedEvent = true;
 
         private TMP_Text _text;
+        private bool _isEnabled;
+        private bool _isBound;
 
         private void Awake()
         {
@@ -25,11 +27,13 @@ namespace USignals
 
         private void OnEnable()
         {
+            _isEnabled = true;
             Bind();
         }
 
         private void OnDisable()
         {
+            _isEnabled = false;
             Unbind();
         }
 
@@ -45,14 +49,23 @@ namespace USignals
 
             Unbind();
             _source = source;
-            Bind();
+
+            if (_isEnabled)
+            {
+                Bind();
+            }
         }
 
         private void Bind()
         {
-            if (_source == null || _text == null)
+            if (_isBound || _source == null)
             {
                 return;
+            }
+
+            if (_text == null)
+            {
+                _text = GetComponent<TMP_Text>();
             }
 
             if (_useChangedEvent)
@@ -64,18 +77,24 @@ namespace USignals
                 _source.OnUpdated += UpdateText;
             }
 
+            _isBound = true;
             UpdateText();
         }
 
         private void Unbind()
         {
-            if (_source == null)
+            if (!_isBound)
             {
                 return;
             }
 
-            _source.OnChanged -= UpdateText;
-            _source.OnUpdated -= UpdateText;
+            if (_source != null)
+            {
+                _source.OnChanged -= UpdateText;
+                _source.OnUpdated -= UpdateText;
+            }
+
+            _isBound = false;
         }
 
         private void UpdateText()
